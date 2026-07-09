@@ -13,6 +13,9 @@ Types of changes:
 - `Fixed` for any bug fixes.
 - `Security` in case of vulnerabilities.
 
+## [Unreleased]
+- [@janwytze]: Fix nil pointer panic in the server interceptors: `ContinueFromGrpcMetadata` returned a nil `sentry.SpanOption` for requests without a `sentry-trace` header, which panics inside `sentry.StartSpan` (it applies every option unconditionally). It now always returns a non-nil option.
+
 ## [0.4]
 - Update repository configurations (vscode, github, dependabot, editorconfig)
 - Prune dependencies (go mod tidy -compat=1.17)
