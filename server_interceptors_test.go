@@ -162,28 +162,65 @@ func TestStreamServerInterceptor_Configuration(t *testing.T) {
 	}
 }
 
+func TestUnaryServerInterceptor_NoTraceDoesNotPanic(t *testing.T) {
+	// A request without a sentry-trace header (no incoming metadata) must flow
+	// through to the handler. Regression test: ContinueFromGrpcMetadata used to
+	// return a nil SpanOption in this case, which panicked inside sentry.StartSpan
+	// (it applies every option unconditionally) on every untraced request.
+	interceptor := UnaryServerInterceptor()
+	handler := &mockUnaryHandler{response: "ok"}
+	info := &grpc.UnaryServerInfo{FullMethod: "/test.Service/Method"}
+
+	resp, err := interceptor(context.Background(), "request", info, handler.handle)
+	if err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+	if resp != "ok" {
+		t.Fatalf("Expected handler response %q, got %v", "ok", resp)
+	}
+}
+
+func TestStreamServerInterceptor_NoTraceDoesNotPanic(t *testing.T) {
+	// A stream without a sentry-trace header must flow through to the handler.
+	// Regression test for the nil SpanOption panic in sentry.StartSpan.
+	interceptor := StreamServerInterceptor()
+	handler := &mockStreamHandler{}
+	info := &grpc.StreamServerInfo{FullMethod: "/test.Service/Stream"}
+	stream := &mockServerStream{ctx: context.Background()}
+
+	if err := interceptor(nil, stream, info, handler.handle); err != nil {
+		t.Fatalf("Expected no error, got %v", err)
+	}
+}
+
 func TestContinueFromGrpcMetadata(t *testing.T) {
+	// ContinueFromGrpcMetadata must always return a non-nil SpanOption, whether or
+	// not the request carries a trace: sentry.StartSpan applies every option with
+	// option(&span), so a nil option panics. The absence of a trace is handled by
+	// sentry.ContinueFromHeaders, which no-ops instead of returning nil.
 	tests := []struct {
 		name     string
 		metadata metadata.MD
-		wantNil  bool
 	}{
 		{
 			name:     "nil metadata",
 			metadata: nil,
-			wantNil:  true,
 		},
 		{
 			name:     "empty metadata",
 			metadata: metadata.New(map[string]string{}),
-			wantNil:  true,
+		},
+		{
+			name: "empty trace header",
+			metadata: metadata.New(map[string]string{
+				sentry.SentryTraceHeader: "",
+			}),
 		},
 		{
 			name: "valid trace metadata",
 			metadata: metadata.New(map[string]string{
 				sentry.SentryTraceHeader: "1234567890abcdef1234567890abcdef-1234567890abcdef-1",
 			}),
-			wantNil: false,
 		},
 		{
 			name: "valid trace and baggage metadata",
@@ -191,27 +228,20 @@ func TestContinueFromGrpcMetadata(t *testing.T) {
 				sentry.SentryTraceHeader:   "1234567890abcdef1234567890abcdef-1234567890abcdef-1",
 				sentry.SentryBaggageHeader: "sentry-trace_id=1234567890abcdef1234567890abcdef",
 			}),
-			wantNil: false,
-		},
-		{
-			name: "empty trace header",
-			metadata: metadata.New(map[string]string{
-				sentry.SentryTraceHeader: "",
-			}),
-			wantNil: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := ContinueFromGrpcMetadata(tt.metadata)
+			option := ContinueFromGrpcMetadata(tt.metadata)
+			if option == nil {
+				t.Fatal("Expected non-nil SpanOption, got nil")
+			}
 
-			if tt.wantNil && result != nil {
-				t.Errorf("Expected nil result, got %v", result)
-			}
-			if !tt.wantNil && result == nil {
-				t.Errorf("Expected non-nil result, got nil")
-			}
+			// Applying the option must not panic, mirroring how StartTransaction
+			// consumes it inside the interceptors.
+			span := sentry.StartSpan(context.Background(), "test", option)
+			span.Finish()
 		})
 	}
 }

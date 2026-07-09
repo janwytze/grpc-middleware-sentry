@@ -147,25 +147,27 @@ func StreamServerInterceptor(opts ...Option) grpc.StreamServerInterceptor {
 
 // ContinueFromGrpcMetadata returns a span option that updates the span to continue
 // an existing trace. If it cannot detect an existing trace in the request, the
-// span will be left unchanged.
+// span is left unchanged.
+//
+// It always returns a non-nil SpanOption. sentry.StartSpan (and therefore
+// StartTransaction) applies every option unconditionally with option(&span), so
+// returning nil here dereferences a nil func value and panics on every request
+// that carries no sentry-trace header — the common case for an entry-point
+// service. sentry.ContinueFromHeaders already no-ops internally when the trace
+// header is empty, which is exactly the "leave the span unchanged" behaviour we
+// want when there is no incoming trace to continue.
 func ContinueFromGrpcMetadata(md metadata.MD) sentry.SpanOption {
-	if md == nil {
-		return nil
-	}
-
 	var trace, baggage string
-	if traceMetadata, ok := md[sentry.SentryTraceHeader]; ok && len(traceMetadata) > 0 {
-		trace = traceMetadata[0]
-	}
-	if baggageMetadata, ok := md[sentry.SentryBaggageHeader]; ok && len(baggageMetadata) > 0 {
-		baggage = baggageMetadata[0]
+	if md != nil {
+		if traceMetadata, ok := md[sentry.SentryTraceHeader]; ok && len(traceMetadata) > 0 {
+			trace = traceMetadata[0]
+		}
+		if baggageMetadata, ok := md[sentry.SentryBaggageHeader]; ok && len(baggageMetadata) > 0 {
+			baggage = baggageMetadata[0]
+		}
 	}
 
-	// Only return span option if we have valid trace data
-	if trace != "" {
-		return sentry.ContinueFromHeaders(trace, baggage)
-	}
-	return nil
+	return sentry.ContinueFromHeaders(trace, baggage)
 }
 
 // Re-export of functions from tracing.go of sentry-go
